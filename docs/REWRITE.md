@@ -163,3 +163,15 @@ with the exact failing check; three failures retire the attempt.
 - What must NOT speed up: locked months, the shuffle, the rising bar, one look per candidate. Every version run is
   counted in the registry, and the bar is computed from that count. More tests → higher bar, automatically.
 - Cost guard: daily API budget per model in config; the idea stage stops at the cap and says so.
+
+## Trade desk (AI proposals): foundation now, improvements later (Greg, Dec 17)
+Improving the desk itself is LOWER priority and not part of this rewrite. The rewrite must leave it a clean base:
+- `desk_exec.py` is ported like any other bot: same broker port, same risk gate, same event log, same idempotent
+  orders, shadow-run before the switch. Its behaviour (entry windows, out/auto/in switch, exits, close-now) is unchanged.
+- A proposal is one typed, versioned schema (legs, entry window, exits, sizing, the thesis and "what kills it"),
+  validated deterministically before it can reach the executor. Today's `desk/proposals` + `desk/exec` JSON maps onto it.
+- A proposal can be replayed through the same engine and fill model as any strategy, so projected win, odds and
+  breakeven come from one simulator, not per-proposal scripts (P-0004's hand-made sim is the case to replace).
+- Every proposal's outcome is scored whether or not it was traded, in the same registry, so calibration of the
+  desk's stated odds against results is a query, not a project.
+Do not redesign the proposal-generation side (models, council, prompts) here; list ideas for it in the log only.
