@@ -57,3 +57,70 @@ Deploy = `git pull` + a small install script per machine; Workshop updates only 
    compare decisions daily; Greg OKs the switch; old file retired (still in the tag).
 5. Update `kit-gaps.md` (16 stuck tickets should become buildable), the seat manuals and the family contract.
 Keep `docs/REWRITE-LOG.md`: what was done, what is next, open questions. Each session starts by reading it.
+
+## Engineering standards (required; Greg, Dec 17: "foundationally as perfect as possible")
+Scope: code and architecture only. Greg supplies data and external services; design clean interfaces for them.
+These are acceptance criteria. `docs/ARCHITECTURE.md` must say how each one is met; a phase is not done until its are.
+
+### Correctness
+1. **Money is exact.** Prices, quantities and P&L use Decimal or integer cents/ticks at every boundary that touches
+   orders, fills or ledgers. Floats only inside vectorised research maths, converted at one named boundary.
+2. **Time is explicit.** Every timestamp is timezone-aware (store UTC, convert at the edges; market logic in
+   America/New_York). One injectable clock; no `datetime.now()` outside it, so any run can be replayed.
+3. **No lookahead by construction.** Strategies only ever receive data up to the current bar through one API; the engine,
+   not the strategy, enforces it. A test feeds future-poisoned data and proves results do not change.
+4. **Determinism.** Same code + same data + same config + same seed = byte-identical ledger. Every random draw takes an
+   explicit seed. CI runs a backtest twice and diffs.
+5. **Fail closed.** Unknown state, stale data, a missing price or an unconfirmed fill means no new orders and an alert,
+   never a guess. Exits are never blocked. No bare `except`, no silently swallowed errors.
+6. **Idempotent orders.** Every order carries a client order id derived from (bot, day, intent); re-running a minute or
+   restarting mid-trade can never double-place. Position truth always comes from the broker, reconciled every run.
+
+### Architecture
+7. **One direction of dependencies:** `core` ← `engine` ← `strategies` ← `search` / `bots`. Nothing imports upward; an
+   import-linter rule enforces it in CI. No module-level side effects, no global mutable state.
+8. **Ports and adapters.** Broker, data source, clock, notifier and storage are interfaces (Protocols) with real and fake
+   implementations. A strategy cannot tell whether it is in a backtest, shadow or live; only the adapters differ.
+9. **One strategy contract**, versioned: typed inputs, typed order intents out, declared parameters with ranges, declared
+   data needs. Pure decision functions; all state passed in and returned, so state is serialisable and restartable.
+10. **Typed configuration**, validated at start-up (pydantic or dataclasses + validation), one schema per bot/search;
+    no magic numbers in code, no reading environment variables outside the config module. Secrets only from env files,
+    never logged; a test greps the logs fixture for key-shaped strings.
+11. **Events, not prints.** An append-only, structured (JSON lines) event log per run: decisions, orders, fills, risk
+    actions, each with run id, strategy version and config hash. Trade ledgers and the app's views are derived from it.
+12. **Risk is a layer, not a habit.** Every order intent passes one pre-trade risk gate (per-trade, per-bot, per-day and
+    whole-account limits; exposure summed across all bots). Bots cannot call a broker except through it. Kill switch
+    is one flag checked there.
+13. **Realistic fills live in one model:** bid/ask, size-dependent slippage, partial fills, fees, option multiplier,
+    early-close days. Calibrated against the bots' real fills (existing sim_calibration / sim_check_real); the
+    calibration report is a test artefact.
+14. **Provenance on every result.** Each backtest and each night writes a manifest: git commit, data fingerprint
+    (hash of the inputs it read), config hash, engine version, seed, wall time. A result without a manifest is rejected
+    by the six-checks tool.
+15. **Experiment registry.** Every version ever run is appended to one registry (SQLite/Parquet) with its manifest and
+    scores; the blind-look bar and the shuffle's "how many were tried" read from it, not from memory. Locked months are
+    physically unreadable to search code without a single audited function that logs each look.
+
+### Performance
+16. **Measure first.** A benchmark suite (pytest-benchmark) with budgets: a full night's grid, a single-day replay, one
+    bot's decision tick. CI fails on a >20% regression. Profile before optimising; record the before/after in the log.
+17. **Columnar data, loaded once.** Parquet/Arrow on disk, memory-mapped or cached per day, shared read-only across
+    worker processes. Vectorise across parameter versions where the logic allows; numba only where a profile says so.
+18. **Parallel by design.** Runs are pure functions of (data, config), so the search fans out across processes and,
+    later, machines, with no shared mutable state. Results are resumable: a killed night continues, never restarts.
+
+### Quality gates (all in CI, all must pass before any merge to main)
+19. `ruff` (lint + format), `mypy --strict` on `core`, `engine`, `strategies`; no `# type: ignore` without a reason.
+20. Tests: unit + property-based (hypothesis) for sizing, fills, P&L and risk maths; golden-file tests pinning known
+    backtests; parity tests against the as-running code; the fake-broker suites kept and extended. Coverage ≥ 90% on
+    `core` and `engine`, 100% of the risk gate and order path.
+21. **Failure drills as tests:** broker down mid-order, partial fill then disconnect, duplicate cron tick, clock skew,
+    half-day close, data gap, restart with an open position. Each has a named test.
+22. Pinned dependencies with a lock file (uv), one supported Python version, reproducible install script per machine.
+23. Docs that stay true: `ARCHITECTURE.md`, an ADR (short decision record) for every non-obvious choice, a runbook per
+    bot (start, stop, what each alert means), docstrings on every public function. No dead code, no commented-out code.
+24. Small, reviewable commits with messages that say why. Each phase ends with a self-review against this list,
+    written into `docs/REWRITE-LOG.md` item by item, with anything not met called out, not hidden.
+
+If any standard conflicts with keeping a running bot's behaviour identical, behaviour wins during migration; record the
+gap as an ADR and fix it in a follow-up, with Greg's OK.
