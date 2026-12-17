@@ -124,3 +124,42 @@ These are acceptance criteria. `docs/ARCHITECTURE.md` must say how each one is m
 
 If any standard conflicts with keeping a running bot's behaviour identical, behaviour wins during migration; record the
 gap as an ADR and fix it in a follow-up, with Greg's OK.
+
+## Pipeline roles and throughput (Greg, Dec 17)
+The concept stays (idea → spec → build → gate → backtest → six checks → shuffle → ONE blind look → paper → Greg's tap).
+The execution changes: continuous instead of once a day, strong models where quality matters.
+
+### Who does what
+- **Idea generation: Claude and Gemini through their APIs at high temperature** (about 1.0-1.2; several calls per angle,
+  forced categories, always given `tried.md`, the registry's failures and the data catalogue so they explore new ground).
+  A local model on alfred may add volume. Mixing models is the point: different models, different blind spots.
+  Keys come from env files Greg sets; the model, temperature and prompt version are recorded on every idea.
+- **Screening (cheap, strong model, normal temperature):** duplicate of something tried? data we have? testable rule?
+- **Building: Claude only.** alfred is NOT a builder any more. Strategy code is where a bug costs the most.
+- **alfred:** local idea volume, summaries, private/AI work. Never the build or review path.
+- **Review: Claude**, after deterministic validation, only on candidates that earned a blind look.
+
+### Deterministic validation (before any model reviews anything)
+Plain code, no AI, same answer every time; a strategy that fails never reaches a model or the search. Extends today's
+`family_gate.py`. Required checks, each a named test with a clear failure message:
+1. Static: parses, type-checks, imports only the allowed modules (AST allow-list: no network, files, subprocess, time,
+   randomness without the given seed), implements the strategy contract, parameters declared with ranges.
+2. Lookahead: run on real days and on the same days with the future replaced by garbage; decisions must be identical.
+3. Determinism: two runs, byte-identical ledgers.
+4. Sanity: makes trades; position sizes, prices and times are legal; never holds past its declared exit; P&L adds up
+   from fills; costs charged; no trade inside a locked month.
+5. Robustness: survives a data gap, a half day, a zero-volume bar and an empty chain without crashing or trading wrongly.
+6. Budget: finishes a day within the time budget.
+Pass → fingerprint (sha256) recorded, straight into the backtest queue the same minute. Fail → back to the builder
+with the exact failing check; three failures retire the attempt.
+
+### Throughput (acceptance targets; measure and report in REWRITE-LOG)
+- Idea → first backtest result: under 1 hour, any time of day (research never waits for the close; only lab03 does).
+- One job queue (resumable, idempotent jobs) with workers on burrow, the ITX (9950X), alfred's spare cores at low
+  priority and the NAS; adding a machine is one install command. Pis are not workers.
+- Capacity target on the 9950X alone: at least 10,000 single-day-strategy versions per night over the full history;
+  state the measured number and what limits it.
+- No daily caps between stages; every stage pulls from a queue as soon as work exists.
+- What must NOT speed up: locked months, the shuffle, the rising bar, one look per candidate. Every version run is
+  counted in the registry, and the bar is computed from that count. More tests → higher bar, automatically.
+- Cost guard: daily API budget per model in config; the idea stage stops at the cap and says so.
